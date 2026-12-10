@@ -23,6 +23,13 @@ and a pin for every function, class and module body. A change to the code of any
 file changes a pin, and the pull request shows it. Do not weaken these tests, a timeout, the
 poll floor or the safety wording to make a test pass.
 
+## Protected paths
+
+The `protected-paths` check fails a pull request that changes, adds, removes or renames any
+file other than a top-level `.md` file or a `.py` file in `src/connector_harness/`, until a
+maintainer adds the `maintainer-approved` label. Any later change to the pull request fails the check
+again until a maintainer removes and re-adds the label.
+
 ## How to contribute
 
 1. Open an issue first for anything larger than a small fix.
