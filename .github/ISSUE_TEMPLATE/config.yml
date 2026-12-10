@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem or a way to write through this package
+    url: https://github.com/mpatel1962/FC-connector-harness/security/advisories/new
+    about: Report privately. Do not open a public issue.

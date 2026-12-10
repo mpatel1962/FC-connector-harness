@@ -1,0 +1,13 @@
+connector-harness
+Copyright 2026 EZRobotix
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product does not include, vendor or modify any third-party protocol library. The
+optional extras install these libraries separately, under their own licences:
+
+- asyncua (opcua extra): GNU Lesser General Public License (LGPL), optional and not vendored.
+- python-snap7 (s7 extra): MIT licence. It bundles the native libsnap7 library, which is
+  licensed under the GNU Lesser General Public License (LGPL), optional and not vendored.
+- pycomm3 (enip extra): MIT licence.
+- httpx and defusedxml (rws extra): BSD-3-Clause and Python Software Foundation licences.
