@@ -15,9 +15,13 @@ Pull requests that add any of the following are rejected, whatever the reason:
 - calling methods, services or functions on a device other than reads;
 - options that turn off certificate verification or follow redirects.
 
-The test suite scans the package source for write calls and fails the build when it finds
-one. Do not weaken that scan, a timeout, the poll floor or the safety wording to make a test
-pass.
+The read-only tests hold an exact list of the attribute names, imports and builtin calls
+each package file may use; a list of write operation names that fails the tests wherever one
+appears in package code; recording doubles that see every name the package reads, sets or
+deletes on a protocol library or a socket, and every Modbus frame and HTTP request it sends;
+and a pin for every function, class and module body. A change to the code of any package .py
+file changes a pin, and the pull request shows it. Do not weaken these tests, a timeout, the
+poll floor or the safety wording to make a test pass.
 
 ## How to contribute
 

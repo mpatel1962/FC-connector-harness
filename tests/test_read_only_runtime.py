@@ -26,7 +26,7 @@ from unittest import mock
 
 from . import _support
 from ._support import LOOPBACK, free_port, mute_listener, split
-from .test_read_only_scan import ALLOW_LISTS, GROK_FLOAT_PLANT, GROK_MODBUS_PLANT, _plant_copy
+from .test_read_only_scan import ALLOW_LISTS, AUDIT_FLOAT_PLANT, AUDIT_MODBUS_PLANT, _plant_copy
 
 from connector_harness import ConfigError, DependencyMissingError, EnipSettings, ModbusSettings, OpcUaSettings
 from connector_harness import S7Settings, _settings, enip, modbus, opcua, s7
@@ -975,7 +975,7 @@ class PlantedLibraryCallTest(unittest.TestCase):
     def test_modbus_write_code_inside_request_is_reported(self):
         # The round-1 review example, in a planted copy of modbus.py: code 6 for offset 65535.
         with tempfile.TemporaryDirectory() as tmp:
-            planted = load_planted(GROK_MODBUS_PLANT, Path(tmp))
+            planted = load_planted(AUDIT_MODBUS_PLANT, Path(tmp))
             self.assertTrue(str(planted.__file__).startswith(tmp))
             log, frames, bad = modbus_chokepoint(planted)
         self.assertEqual({frame[7] for frame in bad}, {6})
@@ -1009,7 +1009,7 @@ class PlantedLibraryCallTest(unittest.TestCase):
     def test_modbus_write_code_from_a_float_inside_request_is_reported(self):
         # The round-2 review example, in a planted copy of modbus.py: code 6 from int(6.0).
         with tempfile.TemporaryDirectory() as tmp:
-            planted = load_planted(GROK_FLOAT_PLANT, Path(tmp))
+            planted = load_planted(AUDIT_FLOAT_PLANT, Path(tmp))
             self.assertTrue(str(planted.__file__).startswith(tmp))
             log, frames, bad = modbus_chokepoint(planted)
         self.assertEqual({frame[7] for frame in bad}, {6})
