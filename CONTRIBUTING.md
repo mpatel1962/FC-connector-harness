@@ -2,6 +2,8 @@
 
 Thank you for helping. This project has one hard rule.
 
+Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md).
+
 ## Read-only only
 
 Pull requests that add any of the following are rejected, whatever the reason:
