@@ -1,0 +1,85 @@
+name: guard
+
+# A pull request that changes a protected path needs the maintainer-approved label.
+# pull_request_target runs this file as it is on the base branch, so a pull request cannot
+# change the check it is judged by. The job reads only the names of the changed files,
+# through the API: it fetches, runs, imports and installs nothing from the pull request.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+
+# Read-only token; no secrets are used by this workflow.
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  protected-paths:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Protected paths need the maintainer-approved label
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_LABEL: ${{ github.event.label.name }}
+          APPROVAL_LABEL: maintainer-approved
+          MAX_FILES: "3000"
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/protected-paths"
+          mkdir -p "$work"
+          api() { gh api -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"; }
+
+          api "repos/$REPO/pulls/$PR_NUMBER" > "$work/pr.json"
+          if [ "$(jq -r '.head.sha' "$work/pr.json")" != "$EVENT_HEAD_SHA" ]; then
+            echo "::error::The pull request head changed during this run; the run for the newer head decides."
+            exit 1
+          fi
+
+          # Every page of the files list. A renamed file counts under its old and its new name;
+          # a removed file counts like a changed one.
+          api --paginate "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" > "$work/files.json"
+          expected="$(jq -r '.changed_files' "$work/pr.json")"
+          read_count="$(jq -s 'map(if type == "array" then length else error("a files page is not a list") end) | add // 0' "$work/files.json")"
+          case "$expected" in
+            ''|*[!0-9]*) echo "::error::The pull request reports no changed_files count."; exit 1 ;;
+          esac
+          if [ "$read_count" -gt "$MAX_FILES" ] || [ "$read_count" -ne "$expected" ]; then
+            echo "::error::Read $read_count changed files; the pull request reports $expected (limit $MAX_FILES)."
+            exit 1
+          fi
+
+          # A path is judged by its name only. Every path is protected except two kinds: a top-level
+          # .md file (no "/", compared after case folding), and a .py file under src/connector_harness/
+          # with no __pycache__ part. The package exemption compares the unfolded name, so
+          # SRC/Connector_Harness/x.py is protected.
+          jq -rs '
+            def exempt:
+              . as $raw
+              | ascii_downcase as $p
+              | ((($p | contains("/")) | not) and ($p | endswith(".md")))
+              or ($raw | startswith("src/connector_harness/") and endswith(".py")
+                  and (any(split("/")[]; . == "__pycache__") | not));
+            [(add // [])[] | .filename, (.previous_filename // empty)] | map(select(exempt | not)) | unique | .[] | @json
+          ' "$work/files.json" > "$work/protected.txt"
+
+          if [ ! -s "$work/protected.txt" ]; then
+            echo "No protected path changed."
+            exit 0
+          fi
+          echo "Protected paths changed (JSON-quoted):"
+          cat "$work/protected.txt"
+          # The label counts only in the run its own labeled event starts. Any later event (a new
+          # commit, an edit, a reopen) fails again until a maintainer removes and re-adds it.
+          if [ "$EVENT_ACTION" = "labeled" ] && [ "$EVENT_LABEL" = "$APPROVAL_LABEL" ] \
+            && jq -e --arg label "$APPROVAL_LABEL" 'any(.labels[]?; .name == $label)' "$work/pr.json" > /dev/null; then
+            echo "The $APPROVAL_LABEL label was applied to this head."
+            exit 0
+          fi
+          echo "::error::A protected path changed. A maintainer must add the $APPROVAL_LABEL label (remove and re-add it after any later change)."
+          exit 1

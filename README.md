@@ -26,16 +26,16 @@ library has an extra:
 | OPC UA | `connector_harness.opcua` | `opcua` | asyncua |
 | ABB Robot Web Services | `connector_harness.rws` | `rws` | httpx, defusedxml |
 
-Install from the public repository at tag v0.1.0:
+Install from the public repository at tag v0.1.1:
 
 ```
-pip install "connector-harness[opcua] @ git+https://github.com/mpatel1962/FC-connector-harness@v0.1.0"
+pip install "connector-harness[opcua] @ git+https://github.com/mpatel1962/FC-connector-harness@v0.1.1"
 ```
 
 This package is not published on PyPI. A package of the same name on PyPI is not this
 project.
 
-To install with every dependency hash-checked instead, clone the repository at tag v0.1.0
+To install with every dependency hash-checked instead, clone the repository at tag v0.1.1
 and run, from its top directory:
 
 ```
@@ -60,6 +60,8 @@ settings = ModbusSettings(host="127.0.0.1", port=502, unit_id=1)
 for record in modbus.read(settings, ["hr:0", "co:3", "hr:10:f32"]):
     print(record.address, record.state, record.value)
 ```
+
+`addresses` holds 1 to 1000 entries; any other count raises `ConfigError`.
 
 Every connector module has the same read function, `read(settings, addresses)`. It returns one record
 per address, in the order given, including addresses it could not parse (an address longer
