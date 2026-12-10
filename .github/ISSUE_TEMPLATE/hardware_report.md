@@ -22,7 +22,9 @@ here can access your plant remotely.
 
 **Address forms you read** (use made-up names, same shape)
 
-**What the records showed** (states, value types, error messages)
+**What the records showed** (states, value types, error messages; replace the host, port, endpoint URL and tag
+names in every record with made-up values (`192.0.2.10`, `502`, `opc.tcp://192.0.2.10:4840`, `Tag_A`) before you
+paste)
 
 **Anything that looked wrong or surprising**
 

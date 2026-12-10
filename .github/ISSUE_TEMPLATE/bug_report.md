@@ -21,6 +21,8 @@ Do not include credentials, production host names, plant tag names or captures f
 
 **What you expected**
 
-**What happened** (the records returned, with credentials and site names removed)
+**What happened** (the records returned, with credentials removed; replace the host, port, endpoint URL and tag
+names in every record with made-up values (`192.0.2.10`, `502`, `opc.tcp://192.0.2.10:4840`, `Tag_A`) before you
+paste)
 
 **Python version and operating system**

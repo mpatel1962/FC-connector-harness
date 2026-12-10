@@ -33,10 +33,10 @@ BANNED_PHRASES = (
     split("safe to ", "use"),
 )
 ROADMAP = (
-    "Next: Fanuc robot (read-only)",
-    "Next: MQTT / Sparkplug B subscriber (read-only, subscribe only; publishes nothing, including NCMD, DCMD, "
+    "Planned: Fanuc robot (read-only)",
+    "Planned: MQTT / Sparkplug B subscriber (read-only, subscribe only; publishes nothing, including NCMD, DCMD, "
     "NBIRTH, DBIRTH, DDATA, and STATE)",
-    "Next (v0.2): read-only MCP server over the harness (read tools only; the poll floor applies to agent calls)",
+    "Planned (v0.2): read-only MCP server over the harness (read tools only; the poll floor applies to agent calls)",
 )
 TEXT_SUFFIXES = {".md", ".py", ".toml", ".txt", ".yml", ".yaml", ".typed", ""}
 

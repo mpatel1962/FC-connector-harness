@@ -307,6 +307,11 @@ The protocol libraries may also log their own error text under their own logger 
 (`pycomm3`, `snap7`, `asyncua`, `httpx`). Records never carry that text; configure those
 loggers as you need.
 
+Some of that output names your devices. httpx logs each request URL (host, port and path) at
+INFO; python-snap7 and asyncua log the target host at INFO. In production, set the `httpx`,
+`httpcore`, `pycomm3`, `snap7` and `asyncua` loggers to WARNING or higher, for example
+`logging.getLogger("httpx").setLevel(logging.WARNING)`.
+
 Redaction masks each secret in the forms a library may print it: as given, URL-quoted,
 inside a Python `repr` of a string or of its bytes, `unicode_escape`d, and JSON-escaped. A
 secret (or one of those forms) of 8 or more characters is masked wherever it appears. A
@@ -327,6 +332,8 @@ extras.
 
 ## Roadmap
 
-- Next: Fanuc robot (read-only)
-- Next: MQTT / Sparkplug B subscriber (read-only, subscribe only; publishes nothing, including NCMD, DCMD, NBIRTH, DBIRTH, DDATA, and STATE)
-- Next (v0.2): read-only MCP server over the harness (read tools only; the poll floor applies to agent calls)
+These items are planned, without dates, and are not commitments.
+
+- Planned: Fanuc robot (read-only)
+- Planned: MQTT / Sparkplug B subscriber (read-only, subscribe only; publishes nothing, including NCMD, DCMD, NBIRTH, DBIRTH, DDATA, and STATE)
+- Planned (v0.2): read-only MCP server over the harness (read tools only; the poll floor applies to agent calls)
