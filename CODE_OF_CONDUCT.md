@@ -20,7 +20,7 @@ discussions and reviews.
 
 - For anything sensitive, use the private vulnerability reporting link described in
   [SECURITY.md](SECURITY.md).
-- For matters that are not sensitive, open a GitHub issue.
+- For matters that are not sensitive, open an issue with the Question or other report form.
 
 ## Decisions
 
