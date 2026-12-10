@@ -64,8 +64,8 @@ for record in modbus.read(settings, ["hr:0", "co:3", "hr:10:f32"]):
 Every connector module has the same read function, `read(settings, addresses)`. It returns one record
 per address, in the order given, including addresses it could not parse (an address longer
 than 256 characters is `unsupported`). Each call opens its own connection and closes it on
-every path before it returns; where a call runs in a worker thread (EtherNet/IP, OPC UA),
-the worker is joined first. A failed read does not raise: it returns records. Only a
+every path before it returns; where a call uses a worker thread (EtherNet/IP and OPC UA for
+the whole exchange, Siemens S7 for the connect), the worker is joined first. A failed read does not raise: it returns records. Only a
 configuration error raises `ConfigError` (or `DependencyMissingError` when the extra is not
 installed).
 
@@ -112,7 +112,9 @@ does not tell you whether the point is forced, or what the physical device is do
 ## Timeouts and polling
 
 Defaults: connect timeout 3 s, read timeout 5 s. `None`, `0` and negative timeouts are
-rejected. A stalled device gives `failed_read`. Transport failures (a timeout or a closed
+rejected. A stalled device gives `failed_read` within the bounds below, with one exception: an
+S7 TCP connect blocked in the operating system holds the call until libsnap7 returns, and then
+gives `failed_read` (see the S7 row below). Transport failures (a timeout or a closed
 connection) and unparseable replies in the middle of a call make that address and every
 later address in the same call `failed_read`.
 
@@ -145,7 +147,8 @@ hr:<offset>[:bool|u16|i16|u32|i32|f32]   holding register (function code 3), def
 ir:<offset>[:bool|u16|i16|u32|i32|f32]   input register (function code 4), default u16
 ```
 
-Offsets are 0-based protocol offsets (0 to 65535). 32-bit types read two registers, high
+Offsets are 0-based protocol offsets: 0 to 65535 for 16-bit types and `bool`, 0 to 65534
+for 32-bit types (a later offset is `unsupported`). 32-bit types read two registers, high
 word first. `bool` on a register accepts only 0 or 1. Exception code 02 gives `missing`,
 exception code 01 gives `unsupported`, other exception codes give `failed_read`. Only
 function codes 1, 2, 3 and 4 are sent.

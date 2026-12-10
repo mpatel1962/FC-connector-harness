@@ -26,7 +26,6 @@ enip = ["pycomm3==1.2.16"]
 s7 = ["python-snap7==1.4.1"]
 opcua = ["asyncua==1.1.8"]
 rws = ["httpx==0.28.1", "defusedxml==0.7.1"]
-test = ["pytest==9.0.2"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

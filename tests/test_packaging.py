@@ -60,8 +60,7 @@ class PackagingTest(unittest.TestCase):
         project = self.project["project"]
         self.assertEqual(project["dependencies"], [])
         extras = project["optional-dependencies"]
-        self.assertEqual(set(extras), set(PINS) | {"test"})
-        self.assertEqual(extras["test"], ["pytest==9.0.2"])
+        self.assertEqual(set(extras), set(PINS))
         for extra, pins in PINS.items():
             listed = {}
             for requirement in extras[extra]:

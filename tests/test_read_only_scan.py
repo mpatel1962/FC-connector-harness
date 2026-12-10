@@ -1325,7 +1325,7 @@ def _plants() -> list:
                ("        if offset + offset == count:", "            function_code = function_code + function_code"),
                "self._tid = (self._tid + 1) % 0x10000", (("R6.2", None, "modbus._Connection.request"),),
                absent=("R1.4", "R1.5", "R5.2", "R5.3", "R6.4"), pinned=("modbus._Connection.request",)),
-        GROK_FLOAT_PLANT,
+        AUDIT_FLOAT_PLANT,
         _Plant("s7: a send on the precheck socket", "s7.py", ("        sock." + sendall + "(b'\\x00')",),
                "sock = socket.create_connection(", (("R6.2", None, "s7._precheck"), ("R6.4", 0, sendall),
                                                      ("R1.4", 0, sendall)),
@@ -1366,7 +1366,7 @@ def _plants() -> list:
         _Plant("enip: a raw send on the driver", "enip.py", ("    raw." + s("se", "nd") + "(b'')",), 'holder["raw"] = raw',
                (("R1.4", 0, s("se", "nd")), ("R5.3", 0, s("se", "nd")))),
         # Round 2 (R5).
-        GROK_MODBUS_PLANT,
+        AUDIT_MODBUS_PLANT,
         _Plant("opcua: a third variable-name site (invoke by name)", "opcua.py",
                ("    method = settings.security_mode", "    " + s("get", "attr") + "(client, method)()"),
                'holder["client"] = client', (("R2.7", 1, s("get", "attr")),)),
@@ -1463,7 +1463,7 @@ def _plants() -> list:
 # The Modbus example from the round-1 review: the request method switches to a write code
 # for one offset after the function-code guard. Reported statically (R5.2: a new literal and a
 # changed count) and at run time (R5.1: a frame with code 6 reaches the socket).
-GROK_MODBUS_PLANT = _Plant(
+AUDIT_MODBUS_PLANT = _Plant(
     "modbus: a write code for one offset inside request", "modbus.py",
     ("        if offset == 65535:", "            function_code = " + "6"),
     "self._tid = (self._tid + 1) % 0x10000",
@@ -1471,7 +1471,7 @@ GROK_MODBUS_PLANT = _Plant(
     pinned=("modbus._Connection.request",))
 # The round-2 review example: a write code built from a float, so no new integer literal.
 # Reported statically by the pin only (R6.2) and at run time (a frame with code 6).
-GROK_FLOAT_PLANT = _Plant(
+AUDIT_FLOAT_PLANT = _Plant(
     "modbus: a write code from a float inside request", "modbus.py", ("        function_code = int(6.0)",),
     "self._tid = (self._tid + 1) % 0x10000", (("R6.2", None, "modbus._Connection.request"),),
     absent=("R1.4", "R1.5", "R5.2", "R5.3", "R6.4"), pinned=("modbus._Connection.request",))
