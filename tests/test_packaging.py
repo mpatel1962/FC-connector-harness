@@ -8,10 +8,12 @@ import json
 import re
 import shutil
 import subprocess
+import tempfile
 import tomllib
 import unittest
+from pathlib import Path
 
-from ._support import ROOT
+from ._support import ROOT, published_files
 
 # guard.yml, R1.5 (round 3) and R1.23: the only exempt names.
 GUARD_EXEMPT_RULE = (
@@ -41,6 +43,7 @@ GUARD_CASES = (
     (".github/workflows/guard.yml", None, (".github/workflows/guard.yml",)),
     ("pyproject.toml", None, ("pyproject.toml",)),
     ("requirements-lock.txt", None, ("requirements-lock.txt",)),
+    ("requirements-build.txt", None, ("requirements-build.txt",)),
     (".gitignore", None, (".gitignore",)),
     ("guide.md", "tests/test_wording.py", ("tests/test_wording.py",)),          # item 14: the old name counts
     ("src/connector_harness/x.py", "tests/x.py", ("tests/x.py",)),              # item 14: out of tests/
@@ -62,10 +65,70 @@ def canonical(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def read_lock() -> dict:
+# The build tool lock (requirements-build.txt): one entry, one hash.
+BUILD_PIN = ("setuptools", "84.2.1")
+BUILD_HASH = "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2"
+# The three install steps, in order, each with its flags.
+CI_INSTALLS = (
+    "python -m pip install --require-hashes --no-deps -r requirements-build.txt",
+    "python -m pip install --require-hashes --no-deps --no-build-isolation -r requirements-lock.txt",
+    "python -m pip install --no-deps --no-build-isolation .",
+)
+PIP_INSTALL = re.compile(r"\bpip3?\s+install\b")
+RUN_KEY = re.compile(r"^(\s*(?:-\s+)?)run:\s*(.*)$")
+
+
+def run_commands(workflow: str) -> list:
+    """Every shell command of every ``run:`` step, single-line or block (``|`` or ``>``).
+
+    Backslash continuations are joined; ``&&``, ``||`` and ``;`` split one line into commands."""
+    lines = workflow.splitlines()
+    logical = []
+    index = 0
+    while index < len(lines):
+        match = RUN_KEY.match(lines[index])
+        index += 1
+        if not match:
+            continue
+        first = match.group(2).strip()
+        if first and first[0] not in "|>":
+            logical.append(first)
+            continue
+        column = len(match.group(1))  # block lines are indented past the run key
+        pending = ""
+        while index < len(lines) and (not lines[index].strip()
+                                      or len(lines[index]) - len(lines[index].lstrip()) > column):
+            text = lines[index].strip()
+            index += 1
+            if text.endswith("\\"):
+                pending += text[:-1].rstrip() + " "
+                continue
+            if pending + text:
+                logical.append(pending + text)
+            pending = ""
+        if pending.strip():
+            logical.append(pending.strip())
+    return [part.strip() for line in logical for part in re.split(r"&&|\|\||;", line) if part.strip()]
+
+
+def pip_installs(workflow: str) -> list:
+    """The ``pip install`` commands of a workflow's run steps, in order."""
+    return [command for command in run_commands(workflow) if PIP_INSTALL.search(command)]
+
+
+def readme_hash_checked_commands() -> list:
+    """The lines of the README code block that follows the hash-checked install sentence."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    match = re.search(r"every dependency hash-checked instead.*?\n```\n(.*?)\n```\n", readme, re.S)
+    if match is None:
+        raise AssertionError("README: no hash-checked install block")
+    return match.group(1).splitlines()
+
+
+def read_lock(name: str = "requirements-lock.txt") -> dict:
     entries: dict = {}
     current = None
-    for line in (ROOT / "requirements-lock.txt").read_text(encoding="utf-8").splitlines():
+    for line in (ROOT / name).read_text(encoding="utf-8").splitlines():
         if not line.strip() or line.startswith("#"):
             continue
         match = LOCK_LINE.match(line)
@@ -88,7 +151,7 @@ class PackagingTest(unittest.TestCase):
     def test_metadata(self):
         project = self.project["project"]
         self.assertEqual(project["name"], "connector-harness")
-        self.assertEqual(project["version"], "0.1.1")
+        self.assertEqual(project["version"], "0.1.2")
         self.assertEqual(project["license"], "Apache-2.0")
         self.assertEqual(self.project["build-system"]["build-backend"], "setuptools.build_meta")
 
@@ -120,6 +183,13 @@ class PackagingTest(unittest.TestCase):
         self.assertNotIn("pytest", lock)
         self.assertNotIn("setuptools", lock)
 
+    def test_build_lock_is_one_hashed_setuptools_pin(self):
+        build = read_lock("requirements-build.txt")
+        self.assertEqual(build, {BUILD_PIN[0]: {"version": BUILD_PIN[1], "hashes": [BUILD_HASH], "marker": False}})
+        self.assertTrue((ROOT / "requirements-build.txt").read_text(encoding="utf-8").startswith("# "))
+        # The pyproject build requirement is the same pin.
+        self.assertEqual(self.project["build-system"]["requires"], ["==".join(BUILD_PIN)])
+
     def test_ci_triggers_permissions_and_hash_checked_install(self):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         triggers = re.search(r"^on:\n((?:  .*\n)+)", ci, re.M)
@@ -131,6 +201,10 @@ class PackagingTest(unittest.TestCase):
         self.assertNotIn("secrets.", ci)
         self.assertIn("--require-hashes", ci)
         self.assertIn("-r requirements-lock.txt", ci)
+        # The three install steps, in this order, with exactly these flags; no other pip install,
+        # in a single-line or a block run step.
+        self.assertEqual(pip_installs(ci), list(CI_INSTALLS))
+        self.assertEqual(len(PIP_INSTALL.findall(ci)), len(CI_INSTALLS))
         self.assertIn("python -m unittest", ci)
         self.assertNotIn("[test]", ci)
         self.assertNotIn("docker", ci.lower())
@@ -138,6 +212,29 @@ class PackagingTest(unittest.TestCase):
         self.assertTrue(uses)
         for line in uses:
             self.assertRegex(line, r"@[0-9a-f]{40}  # pin-sha v\d+\.\d+\.\d+$")  # a full commit SHA, never a moving tag
+
+    def test_ci_install_reader_sees_block_run_steps(self):
+        """A pip install in a block run step, or chained after another command, is read too."""
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        extra = "python -m pip install --no-deps example"
+        for name, step in (
+            ("literal block", f"      - name: Extra\n        run: |\n          echo one\n          {extra}\n"),
+            ("folded block", f"      - name: Extra\n        run: >\n          {extra}\n"),
+            ("list item block", f"      - run: |\n          {extra}\n"),
+            ("continued line", "      - run: |\n          python -m pip install \\\n            --no-deps example\n"),
+            ("chained", f"      - run: echo one && {extra}\n"),
+        ):
+            with self.subTest(name=name):
+                changed = ci.replace("      - name: Run tests\n", step + "      - name: Run tests\n", 1)
+                self.assertNotEqual(changed, ci)
+                self.assertEqual(pip_installs(changed), list(CI_INSTALLS) + [extra])
+
+    def test_readme_hash_checked_block_matches_ci(self):
+        """The README block lists the CI installs in the same order; only the pip prefix differs."""
+        for command in CI_INSTALLS:
+            self.assertTrue(command.startswith("python -m pip install "), command)
+        expected = ["pip " + command[len("python -m pip "):] for command in CI_INSTALLS]
+        self.assertEqual(readme_hash_checked_commands(), expected)
 
     def test_guard_workflow_checks_protected_paths(self):
         """The protected-paths guard: base-branch trigger, read-only token, no pull request code,
@@ -239,6 +336,42 @@ class PackagingTest(unittest.TestCase):
                 self.assertEqual(installed, version, f"{name}: installed {installed}, pinned {version}")
         if not checked:
             self.skipTest("no optional library installed")
+
+
+# Build output a package install from the source tree leaves (CI installs, then tests, in one checkout).
+BUILD_OUTPUT_DIRS = ("build/lib/connector_harness", "src/connector_harness.egg-info", "x.egg-info")
+
+
+class BuildOutputTreeTest(unittest.TestCase):
+    def test_planted_tree_copy_on_a_tree_holding_build_output(self):
+        """R5: planting reuses build/lib and *.egg-info directories; the scans skip them and still
+        catch every normal file."""
+        from unittest import mock
+
+        from . import test_wording
+        from .test_fixtures_synthetic import routable_hits
+        from .test_read_only_scan import env_scan
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "checkout"
+            shutil.copytree(ROOT, source, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git"))
+            for directory in BUILD_OUTPUT_DIRS:
+                (source / directory).mkdir(parents=True, exist_ok=True)
+                (source / directory / "PKG-INFO").write_text("Name: connector-harness\n", encoding="utf-8")
+            with mock.patch.object(test_wording, "ROOT", source):
+                copy = test_wording.planted_tree_copy(str(Path(tmp) / "planted"))
+            for directory in BUILD_OUTPUT_DIRS:
+                self.assertTrue((copy / directory / "PKG-INFO").is_file(), directory)  # the build output was copied
+            self.assertTrue((copy / "build" / "lib" / "planted.py").is_file())  # and planted over
+            self.assertTrue((copy / "x.egg-info" / "planted.py").is_file())
+            self.assertEqual(published_files(copy)[0], "walk")
+            self.assertEqual(test_wording.banned_hits(copy), [])
+            self.assertEqual(routable_hits(copy), [])
+            self.assertEqual(env_scan(copy), [])
+            test_wording.plant_normal_files(copy)
+            expected = sorted(str(Path(name)) for name in test_wording.NORMAL_PLANTS)
+            self.assertEqual(sorted(path for path, _ in test_wording.banned_hits(copy)), expected)
+            self.assertEqual(sorted(path for path, _ in routable_hits(copy)), expected)
 
 
 if __name__ == "__main__":

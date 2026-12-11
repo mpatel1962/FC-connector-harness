@@ -26,27 +26,29 @@ library has an extra:
 | OPC UA | `connector_harness.opcua` | `opcua` | asyncua |
 | ABB Robot Web Services | `connector_harness.rws` | `rws` | httpx, defusedxml |
 
-Install from the public repository at tag v0.1.1:
+Install from the public repository at tag v0.1.2:
 
 ```
-pip install "connector-harness[opcua] @ git+https://github.com/mpatel1962/FC-connector-harness@v0.1.1"
+pip install "connector-harness[opcua] @ git+https://github.com/mpatel1962/FC-connector-harness@v0.1.2"
 ```
 
 This package is not published on PyPI. A package of the same name on PyPI is not this
 project.
 
-To install with every dependency hash-checked instead, clone the repository at tag v0.1.1
+To install with every dependency hash-checked instead, clone the repository at tag v0.1.2
 and run, from its top directory:
 
 ```
-pip install --require-hashes --no-deps -r requirements-lock.txt
-pip install --no-deps .
+pip install --require-hashes --no-deps -r requirements-build.txt
+pip install --require-hashes --no-deps --no-build-isolation -r requirements-lock.txt
+pip install --no-deps --no-build-isolation .
 ```
 
 `requirements-lock.txt` pins the full dependency closure with hashes for CPython 3.11 on
 Linux. On Python 3.11, asyncua needs wait-for2, which is published only as a source
-archive, so pip builds it from source. To do that, pip's build isolation fetches setuptools,
-and that build dependency is not hash-checked by `--require-hashes`. The OPC UA extra was
+archive, so pip builds it from source. The build tool, setuptools, is locked with its hash
+in `requirements-build.txt`. It is installed first, and the later steps build without
+isolation, so pip does not fetch another copy. The OPC UA extra was
 tested on Python 3.11; asyncua 1.1.8 could not encode client requests on Python 3.14 in our
 checks.
 

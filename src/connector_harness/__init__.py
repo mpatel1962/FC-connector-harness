@@ -11,7 +11,7 @@ from ._record import FORCE_STATES, SCHEMA_VERSION, STATES, VALUE_TYPES, ReadingR
 from ._redact import Secret, install_log_redaction
 from ._settings import EnipSettings, ModbusSettings, OpcUaSettings, RwsSettings, S7Settings
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 __all__ = (
     "SCHEMA_VERSION",
