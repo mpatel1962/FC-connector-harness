@@ -137,16 +137,17 @@ def plant_vcs_and_build_dirs(root: Path) -> None:
     """Fill the skipped directories of a temporary tree copy with files every scan would flag.
 
     ``.git/index`` holds bytes that are not UTF-8; the other files hold a banned status phrase
-    and a routable address (both built from fragments, so this file stays clean)."""
+    and a routable address (both built from fragments, so this file stays clean). A directory
+    that already exists (build output of a package install in the same checkout) is reused."""
     routable = ".".join(["10", "1", "2", "3"])
     phrase = split("production ", "ready")
     git = root / ".git"
-    (git / "objects" / "ab").mkdir(parents=True)
+    (git / "objects" / "ab").mkdir(parents=True, exist_ok=True)
     (git / "index").write_bytes(b"DIRC\x00\x00\x00\x02\xff\xfe\x80\xc3\x28" + routable.encode("ascii"))
     (git / "objects" / "ab" / "cdef0123").write_bytes(routable.encode("ascii"))
     (git / "COMMIT_EDITMSG").write_text(f"{phrase} {routable}\n", encoding="utf-8")
     for directory in (".venv/lib", "venv/lib", "build/lib", "dist", ".pytest_cache/v", "x.egg-info"):
-        (root / directory).mkdir(parents=True)
+        (root / directory).mkdir(parents=True, exist_ok=True)
         (root / directory / "planted.py").write_text(f"# {phrase} {routable}\n", encoding="utf-8")
         (root / directory / "planted.bin").write_bytes(b"\xff\xfe\x80" + routable.encode("ascii"))
 

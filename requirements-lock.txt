@@ -1,5 +1,7 @@
 # Full dependency closure of every optional extra, for CPython 3.11 on Linux (aarch64 and x86_64).
-# Install with: pip install --require-hashes -r requirements-lock.txt
+# Install order: 1. pip install --require-hashes --no-deps -r requirements-build.txt
+#                2. pip install --require-hashes --no-deps --no-build-isolation -r requirements-lock.txt
+#                3. pip install --no-deps --no-build-isolation .
 # Where the wheel differs by platform, both hashes are listed.
 # wait-for2 (needed by asyncua on Python < 3.12) is published as a source archive only, so pip
 # builds it from source on Python 3.11.

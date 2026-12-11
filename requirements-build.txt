@@ -1,0 +1,6 @@
+# Build tool lock: setuptools, used to build wait-for2 (a source archive) and this package.
+# Install order: 1. pip install --require-hashes --no-deps -r requirements-build.txt
+#                2. pip install --require-hashes --no-deps --no-build-isolation -r requirements-lock.txt
+#                3. pip install --no-deps --no-build-isolation .
+setuptools==84.2.1 \
+    --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2

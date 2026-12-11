@@ -53,7 +53,7 @@ class ExportTest(unittest.TestCase):
                          ("ok", "missing", "stale", "failed_read", "bad_quality", "unsupported"))
         self.assertEqual(connector_harness.FORCE_STATES, ("unknown", "not_exposed"))
         self.assertEqual(connector_harness.VALUE_TYPES, ("bool", "int", "float", "str", "bytes", "null"))
-        self.assertEqual(connector_harness.__version__, "0.1.1")
+        self.assertEqual(connector_harness.__version__, "0.1.2")
 
     def test_record_fields_frozen(self):
         self.assertEqual(tuple(f.name for f in dataclasses.fields(ReadingRecord)), EXPECTED_FIELDS)
