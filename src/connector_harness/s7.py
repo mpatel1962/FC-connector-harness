@@ -20,7 +20,7 @@ Connect bound: libsnap7's PingTimeout is not a TCP connect timeout, so before ha
 target to libsnap7 this module opens (and closes) a plain TCP connection with
 ``connect_timeout``. A target that drops or never answers the connection attempt gives
 ``failed_read`` "timeout" within ``connect_timeout``. The libsnap7 setup and connect then
-run in a worker thread with a hard budget of ``connect_timeout + 2 * read_timeout + 1`` s
+run in a worker thread with a budget of ``connect_timeout + 2 * read_timeout + 1`` s
 (the TCP connect, then the ISO/COTP and S7 setup exchanges, each bounded by libsnap7's
 receive timeout, plus 1 s of margin). When the budget passes, the client is disconnected,
 every pending address is ``failed_read`` "timeout", and the worker is joined before the
@@ -186,12 +186,12 @@ def _connect_reason(exc: BaseException) -> str:
 
 
 def _connect_budget(settings: S7Settings) -> float:
-    """The hard budget, in seconds, for the libsnap7 setup and connect."""
+    """The budget, in seconds, for the libsnap7 setup and connect."""
     return settings.connect_timeout + 2 * settings.read_timeout + 1.0
 
 
 def _bounded_connect(client: _ReadOnlyClient, settings: S7Settings) -> Optional[str]:
-    """Run the libsnap7 setup and connect in a worker with a hard budget.
+    """Run the libsnap7 setup and connect in a worker with a budget.
 
     The budget is ``_connect_budget(settings)``: ``connect_timeout + 2 * read_timeout + 1`` s
     (TCP connect, then the ISO/COTP and S7 setup exchanges, plus 1 s of margin). When it

@@ -30,8 +30,10 @@ string link that stays on the configured scheme, host and port and on the signal
 and all of them must point to the same page; otherwise the list is refused and every signal
 address in the call is ``failed_read`` ("signal list link refused"). At most 20 pages are
 read, including the first. A name that is not in a list that ended with no ``next``
-relation is ``missing``; when the 20-page cap is reached it is ``failed_read`` ("signal list
-truncated"). For each requested signal found in the list, its own resource (the item's
+relation is ``missing``, except when a list row repeats ``name``: each name in that row
+and every unlisted name is ``failed_read`` ("malformed reply"). Other names are unaffected.
+When the 20-page cap is reached, an unlisted name stays ``failed_read`` ("signal list
+truncated"). A list row repeating ``type`` fails its signal. For each requested signal found in the list, its own resource (the item's
 ``self`` link, same origin, under ``/rw/iosystem/signals/``) is read once. Values come from
 ``lvalue`` by signal type: DI/DO give bool (only "0" or "1"), AI/AO give a finite float
 (an overflow such as "1e309" is ``failed_read`` "unusable analog value"), GI/GO give
@@ -39,10 +41,16 @@ int; any other type is ``unsupported``. A signal whose ``lstate`` is ``simulated
 ``phstate`` is ``invalid`` is ``bad_quality`` with no value, and ``quality_raw`` holds
 ``"lstate=simulated"`` or ``"phstate=invalid"`` (``lstate`` wins when both apply): a
 simulated signal is not a field reading. An ``lstate`` or ``phstate`` outside its documented
-values is ``failed_read``.
+values is ``failed_read``. Value and state fields come only from the resource. Missing
+``lvalue`` is ``failed_read`` ("malformed reply"); missing ``lstate`` is ``failed_read``
+("signal state not reported"), because simulation cannot be determined. A usable value
+with no ``phstate`` is ``ok`` with ``quality_raw="phstate=absent"``; a simulated signal
+still has ``quality_raw="lstate=simulated"``. Type falls back to the list only when absent
+from the resource; differing reported types fail. Repeated in-scope fields, or direct
+value spans containing child elements, fail that address as "malformed reply".
 
 Requests: GET only. The transport spaces every request at least 50 ms after the previous
-one in the call, including a Digest challenge retry and ``/logout``. One session per call,
+one per target in this process, including across calls, a Digest challenge retry and ``/logout``. One session per call,
 and a final ``GET /logout`` when credentials were used, the controller answered, and the
 call did not stop on a 401 or a 503. Redirects are not followed. A body is parsed only on
 HTTP 200; every other reply is closed before the next request. Each reply body is streamed
@@ -88,7 +96,7 @@ MAX_PAGES = 20
 MAX_BODY_BYTES = 1 << 20
 MAX_XML_DEPTH = 64
 MAX_ITEMS_PER_PAGE = 2000
-MIN_REQUEST_GAP = 0.05  # seconds between requests within one call (at most 20 per second)
+MIN_REQUEST_GAP = 0.05  # seconds between requests per target in this process
 
 PATH_SIGNALS = "/rw/iosystem/signals"
 PATH_OPMODE = "/rw/panel/opmode"
@@ -206,7 +214,7 @@ class _Doc:
 
 
 class _Pacer:
-    """At least MIN_REQUEST_GAP between the starts of two requests in one call."""
+    """At least MIN_REQUEST_GAP between request starts per target in this process."""
 
     def __init__(self) -> None:
         self._last: Optional[float] = None
@@ -217,6 +225,11 @@ class _Pacer:
             if wait > 0:
                 time.sleep(wait)
         self._last = time.monotonic()
+
+
+# Accessed while target_session holds the target's lock; different targets never wait
+# on each other's request pacing. The last logout remains part of the same history.
+_PACERS: dict = {}
 
 
 def _capped_transport(httpx: Any, inner: Any, request_budget: float, pacer: Optional[_Pacer] = None) -> Any:
@@ -447,10 +460,32 @@ def _single_href(links: object, rel: str) -> Optional[str]:
     return None
 
 
+class _Fields(dict):
+    """Raw item fields with structural evidence kept outside the reply's key space."""
+
+    def __init__(self, pairs=(), keep_first: bool = False) -> None:
+        super().__init__()
+        self.repeated: set = set()
+        self.children: set = set()
+        self.names: list = []
+        for key, value in pairs:
+            if key in self:
+                self.repeated.add(key)
+            if key == "name":
+                self.names.append(value)
+            if not keep_first or key not in self:
+                self[key] = value
+
+
+def _check_fields(item: _Fields, fields: tuple) -> None:
+    if any(field in item.repeated or field in item.children for field in fields):
+        raise _Fail("failed_read", "malformed reply")
+
+
 def _json_doc(body: bytes) -> Optional[_Doc]:
     payload = None
     try:
-        payload = json.loads(body.decode("utf-8"))
+        payload = json.loads(body.decode("utf-8"), object_pairs_hook=_Fields)
     except Exception:  # noqa: BLE001 - not JSON (also too deeply nested)
         payload = None
     if not isinstance(payload, dict):
@@ -467,7 +502,7 @@ def _json_doc(body: bytes) -> Optional[_Doc]:
         for raw in container:
             if not isinstance(raw, dict):
                 continue
-            item = dict(raw)
+            item = raw
             self_href = _single_href(raw.get("_links"), "self")
             if self_href is not None:
                 item["_self"] = self_href
@@ -484,15 +519,20 @@ def _rel_tokens(elem: Any) -> list:
 
 def _li_item(elem: Any) -> dict:
     """One list item: only the direct ``span`` and ``a`` children are read, values raw."""
-    item = {"_type": elem.attrib.get("class") or "", "_title": elem.attrib.get("title") or ""}
+    pairs = [("_type", elem.attrib.get("class") or ""), ("_title", elem.attrib.get("title") or "")]
+    children = set()
     for child in elem:
         child_tag = _local(child.tag)
         if child_tag == "span":
             key = child.attrib.get("class") or ""
-            if key and key not in item:
-                item[key] = child.text if child.text is not None else ""
+            if key:
+                pairs.append((key, child.text if child.text is not None else ""))
+                if len(child):
+                    children.add(key)
         elif child_tag == "a" and "self" in _rel_tokens(child):
-            item.setdefault("_self", child.attrib.get("href"))
+            pairs.append(("_self", child.attrib.get("href")))
+    item = _Fields(pairs, keep_first=True)
+    item.children = children
     return item
 
 
@@ -551,6 +591,7 @@ def _scalar(doc: _Doc, address: str, version: str) -> tuple:
     matches = [item for item in doc.items if item_type in _types(item)]
     if len(matches) != 1:
         raise _Fail("failed_read", "malformed reply")
+    _check_fields(matches[0], (field,))
     text = _text(matches[0].get(field))
     if text is None:
         raise _Fail("failed_read", "malformed reply")
@@ -576,8 +617,12 @@ def _signal_value(item: dict) -> tuple:
     signal_type = _text(item.get("type"))
     if signal_type not in SIGNAL_TYPES:
         return ("unsupported", None, "signal type is not supported", None)
+    if item.get("lvalue") is None:
+        return ("failed_read", None, "malformed reply", None)
     lstate = item.get("lstate")
     phstate = item.get("phstate")
+    if lstate is None:
+        return ("failed_read", None, "signal state not reported", None)
     if lstate is not None and lstate not in LSTATE_VALUES:
         return ("failed_read", None, "unusable signal state", None)
     if phstate is not None and phstate not in PHSTATE_VALUES:
@@ -587,9 +632,10 @@ def _signal_value(item: dict) -> tuple:
     if phstate == "invalid":
         return ("bad_quality", None, "physical signal state is invalid", "phstate=invalid")
     text = _text(item.get("lvalue"))
+    quality_raw = "phstate=absent" if phstate is None else None
     if signal_type in ("DI", "DO"):
         if text in ("0", "1"):
-            return ("ok", text == "1", None, None)
+            return ("ok", text == "1", None, quality_raw)
         return ("failed_read", None, "unusable bool: signal value is not 0 or 1", None)
     if signal_type in ("AI", "AO"):
         if text is None or not _FLOAT_RE.fullmatch(text):
@@ -597,10 +643,10 @@ def _signal_value(item: dict) -> tuple:
         value = float(text)
         if not math.isfinite(value):  # an exponent overflow such as "1e309" gives inf
             return ("failed_read", None, "unusable analog value", None)
-        return ("ok", value, None, None)
+        return ("ok", value, None, quality_raw)
     if text is None or not _INT_RE.fullmatch(text):
         return ("failed_read", None, "unusable group value", None)
-    return ("ok", int(text), None, None)
+    return ("ok", int(text), None, quality_raw)
 
 
 def _tls_context(ca_bundle: Optional[str]) -> ssl.SSLContext:
@@ -650,7 +696,8 @@ def _build_client(httpx: Any, settings: RwsSettings) -> Any:
         follow_redirects=False,
         trust_env=False,
         headers={"Accept": ACCEPT[settings.rws_version], "Accept-Encoding": "identity"},
-        transport=_capped_transport(httpx, inner, settings.connect_timeout + settings.read_timeout, _Pacer()),
+        transport=_capped_transport(httpx, inner, settings.connect_timeout + settings.read_timeout,
+                                    _PACERS.setdefault(settings.target_key, _Pacer())),
     )
 
 
@@ -708,7 +755,7 @@ class _Reader:
             doc = session.get(target)
             for item in doc.items:
                 if "ios-signal-li" in _types(item):
-                    row = dict(item)
+                    row = item
                     row["_target"] = session.resolve(doc, item.get("_self"))
                     rows.append(row)
             following = self._next_page(doc)
@@ -719,12 +766,17 @@ class _Reader:
 
     def signal(self, name: str) -> tuple:
         rows, complete = self._cached(("list",), self._signal_list)
-        found = [row for row in rows if _signal_name(row) == name]
+        found = [row for row in rows if _signal_name(row) == name or
+                 ("name" in row.repeated and name in row.names)]
+        if any("name" in row.repeated or "type" in row.repeated for row in found):
+            return ("failed_read", None, "malformed reply", None)
         if len(found) > 1:
             return ("failed_read", None, "signal name is ambiguous", None)
         if not found:
             if not complete:
                 return ("failed_read", None, "signal list truncated", None)
+            if any("name" in row.repeated for row in rows):
+                return ("failed_read", None, "malformed reply", None)
             return ("missing", None, "signal name not found", None)
         row = found[0]
         target = row.get("_target")
@@ -740,12 +792,19 @@ class _Reader:
         if len(resources) != 1:
             raise _Fail("failed_read", "malformed reply")
         resource = resources[0]
+        _check_fields(resource, ("name", "type", "lvalue", "lstate", "phstate"))
         resource_name = _text(resource.get("name"))
         if resource_name is not None and resource_name != name:
             raise _Fail("failed_read", "malformed reply")
-        merged = {key: value for key, value in row.items() if not key.startswith("_")}
-        merged.update({key: value for key, value in resource.items() if not key.startswith("_")})
-        return _signal_value(merged)
+        resource_type, list_type = resource.get("type"), row.get("type")
+        if resource_type is not None and list_type is not None and (
+            type(resource_type) is not type(list_type) or resource_type != list_type
+        ):
+            raise _Fail("failed_read", "malformed reply")
+        fields = dict(resource)
+        if resource_type is None:
+            fields["type"] = list_type
+        return _signal_value(fields)
 
 
 def read(settings: RwsSettings, addresses: list) -> list:

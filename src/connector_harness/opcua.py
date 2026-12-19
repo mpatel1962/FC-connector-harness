@@ -13,7 +13,7 @@ Security is on by default. Only the server certificate the caller supplies is tr
 ``connect_timeout`` bounds the whole connect (channel and session); ``read_timeout`` bounds
 each read. A failed or stalled connect only closes the socket; a graceful CloseSession
 (at most 1 s) is sent only when a session was opened. The session runs on a private event
-loop in a worker thread; the call has a hard total budget, and when it passes the task is
+loop in a worker thread; the call has a total budget, and when it passes the task is
 cancelled, the socket is closed and the worker is joined before the call returns, so the
 worker never outlives the call or the target lock.
 
@@ -71,7 +71,7 @@ def session_lifetime_ms(settings: OpcUaSettings) -> int:
 
 
 def call_budget(settings: OpcUaSettings, node_count: int) -> float:
-    """Hard total time for one call: connect, every read, and the graceful close."""
+    """Total time budget for one call: connect, every read, and the graceful close."""
     return settings.connect_timeout + settings.read_timeout * node_count + _GRACEFUL_CLOSE + 1.0
 
 
