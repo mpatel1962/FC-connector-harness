@@ -151,9 +151,31 @@ class PackagingTest(unittest.TestCase):
     def test_metadata(self):
         project = self.project["project"]
         self.assertEqual(project["name"], "connector-harness")
-        self.assertEqual(project["version"], "0.1.2")
+        self.assertEqual(project["version"], "0.1.3")
         self.assertEqual(project["license"], "Apache-2.0")
         self.assertEqual(self.project["build-system"]["build-backend"], "setuptools.build_meta")
+
+    def test_ce130_r5_documented_bounds(self):
+        text = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("connect_timeout + read_timeout * N + 2", text)
+        self.assertIn("total header time has no limit", text)
+        self.assertIn("one more `read_timeout`", text)
+        self.assertIn("worker thread after its budget has no upper limit", text)
+        self.assertIn("phstate=absent", text)
+        self.assertIn("signal state not reported", text)
+        self.assertNotIn("hard", text.split("## Timeouts and polling")[1].split("## Address grammars")[0])
+
+    def test_ce130_f6_abb_section_states_the_list_exception_and_the_cookie_scope(self):
+        text = (ROOT / "README.md").read_text(encoding="utf-8")
+        abb = " ".join(text.split("### ABB Robot Web Services")[1].split("\n## ")[0].split())
+        # R2 rule 6: the exception to "a name not in the list is missing".
+        sentence = abb.split("A name that is not in a list that ended with no `next` relation is `missing`")[1]
+        self.assertTrue(sentence.startswith(", except when a list row repeats `name`:"), sentence[:80])
+        self.assertIn('each name in that row and each requested name that no row holds is `failed_read` '
+                      '("malformed reply")', sentence)
+        # The cookie sentence states what the code masks, not every value in every form.
+        self.assertNotIn("every Cookie and Set-Cookie", abb)
+        self.assertIn("values that follow a Cookie or Set-Cookie header name on the same or the next line", abb)
 
     def test_core_has_no_dependencies_and_extras_are_exact_pins(self):
         project = self.project["project"]

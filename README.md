@@ -26,16 +26,16 @@ library has an extra:
 | OPC UA | `connector_harness.opcua` | `opcua` | asyncua |
 | ABB Robot Web Services | `connector_harness.rws` | `rws` | httpx, defusedxml |
 
-Install from the public repository at tag v0.1.2:
+Install from the public repository at tag v0.1.3:
 
 ```
-pip install "connector-harness[opcua] @ git+https://github.com/mpatel1962/FC-connector-harness@v0.1.2"
+pip install "connector-harness[opcua] @ git+https://github.com/mpatel1962/FC-connector-harness@v0.1.3"
 ```
 
 This package is not published on PyPI. A package of the same name on PyPI is not this
 project.
 
-To install with every dependency hash-checked instead, clone the repository at tag v0.1.2
+To install with every dependency hash-checked instead, clone the repository at tag v0.1.3
 and run, from its top directory:
 
 ```
@@ -86,9 +86,9 @@ system and is not bounded by the timeouts below, so use IP addresses where you c
 | `value` | `bool`, `int`, `float`, `str`, `bytes`, or `None` |
 | `value_type` | `"bool"`, `"int"`, `"float"`, `"str"`, `"bytes"`, or `"null"` (only when `value` is `None`) |
 | `state` | One of the six states below |
-| `quality_raw` | The protocol's own quality code when it has one (OPC UA StatusCode), or for ABB RWS `"lstate=simulated"` / `"phstate=invalid"` (when both apply, `lstate` wins), else `None` |
+| `quality_raw` | The protocol's own quality code when it has one (OPC UA StatusCode), or for ABB RWS `"lstate=simulated"` / `"phstate=invalid"` (when both apply, `lstate` wins). A usable RWS signal with no resource `phstate` is `ok` with `"phstate=absent"`; no resource `lstate` is `failed_read` ("signal state not reported"), because simulation cannot be determined. Otherwise `None`. An unlisted signal name is `failed_read` ("malformed reply") if a list row repeats `name`; at the page cap it stays "signal list truncated". |
 | `source_timestamp` | The device timestamp in UTC when the protocol has one (OPC UA), else `None` |
-| `received_at` | Client clock, UTC, when the reply arrived |
+| `received_at` | Client clock, UTC, never before the reply arrived. It can be later for EtherNet/IP and ABB RWS. When no reply arrived, it is the time the record was built. |
 | `force_state` | `"unknown"` or `"not_exposed"` |
 | `error` | A short fixed message, or `None` |
 
@@ -116,9 +116,10 @@ does not tell you whether the point is forced, or what the physical device is do
 ## Timeouts and polling
 
 Defaults: connect timeout 3 s, read timeout 5 s. `None`, `0` and negative timeouts are
-rejected. A stalled device gives `failed_read` within the bounds below, with one exception: an
-S7 TCP connect blocked in the operating system holds the call until libsnap7 returns, and then
-gives `failed_read` (see the S7 row below). Transport failures (a timeout or a closed
+rejected. The bounds below have exceptions: the wait for a worker thread after its budget has no upper limit,
+and ABB RWS total header time has no limit. An S7 TCP connect blocked in the operating system
+holds the call until libsnap7 returns, and then gives `failed_read` (see the S7 row below).
+Transport failures (a timeout or a closed
 connection) and unparseable replies in the middle of a call make that address and every
 later address in the same call `failed_read`.
 
@@ -127,10 +128,10 @@ How each connector bounds a call:
 | Connector | Bound |
 |---|---|
 | Modbus TCP | connect within `connect_timeout`; each request (send and the whole reply) within `read_timeout` |
-| EtherNet/IP | hard total deadline `connect_timeout + 2 * read_timeout` per call (opening includes the tag-list upload) |
-| Siemens S7 | a plain TCP connect check within `connect_timeout`; the libsnap7 setup and connect within a hard budget of `connect_timeout + 2 * read_timeout + 1` s (after it, the client is disconnected and the worker thread is joined before the call returns; if disconnecting cannot interrupt libsnap7, for example a TCP connect blocked in the operating system, the call ends only when libsnap7 returns); then libsnap7 send/receive timeouts of `read_timeout` |
-| OPC UA | connect within `connect_timeout`; each read within `read_timeout`; hard total budget per call |
-| ABB RWS | connect within `connect_timeout`; each reply body received and parsed within `connect_timeout + read_timeout`, at most 1 MiB; every request at least 50 ms after the previous one |
+| EtherNet/IP | total budget `connect_timeout + 2 * read_timeout` per call (opening includes the tag-list upload), followed by the worker wait above |
+| Siemens S7 | a plain TCP connect check within `connect_timeout`; the libsnap7 setup and connect with a budget of `connect_timeout + 2 * read_timeout + 1` s (after it, the client is disconnected and the worker thread is joined before the call returns; if disconnecting cannot interrupt libsnap7, for example a TCP connect blocked in the operating system, the call ends only when libsnap7 returns); then libsnap7 send/receive timeouts of `read_timeout` |
+| OPC UA | connect within `connect_timeout`; each read within `read_timeout`; total budget `connect_timeout + read_timeout * N + 2` s per call, where N is the number of addresses that fit the grammar, followed by the worker wait above |
+| ABB RWS | connect within `connect_timeout`; `read_timeout` limits each network wait while reply headers arrive, but total header time has no limit. A body received or parsed later than `connect_timeout + read_timeout` after the request start is `failed_read`; the call can wait one more `read_timeout`. Bodies are capped at 1 MiB. Requests start at least 50 ms apart per target in one process, including across calls and after logout. |
 
 `poll_interval` is the minimum time between the starts of two reads on the same target.
 The default is 5 s for EtherNet/IP and OPC UA, because each of their read calls opens a new
@@ -138,7 +139,8 @@ session on the device (and EtherNet/IP uploads the controller's tag list), and 1
 other connectors. Below 0.1 s is rejected. Below 1 s needs `allow_fast_poll=True` and logs a
 warning. The poll floor and the lock are per process: two processes do not share them.
 Reads on one target in one process are serialised by one lock; host names are compared
-without case and IP addresses in canonical form, so one device has one lock and one floor.
+without case and IP addresses in canonical form. A host name and an IP address of one device
+are two separate targets.
 
 ## Address grammars
 
@@ -252,8 +254,11 @@ address in that call is `failed_read` ("signal list link refused"), even names a
 on an earlier page. Each signal's own link must stay on that origin and under
 `/rw/iosystem/signals/`. So configure the controller by the same address its links use (for
 example, not through address translation that the controller does not know about). A name
-that is not in a list that ended with no `next` relation is `missing`; when the 20-page
-limit is reached first, it is `failed_read` ("signal list truncated"). Each requested signal
+that is not in a list that ended with no `next` relation is `missing`, except when a list
+row repeats `name`: each name in that row and each requested name that no row holds is
+`failed_read` ("malformed reply"), and other names are not affected by that row. When the
+20-page limit is reached first, a name that no row holds is `failed_read` ("signal list
+truncated"). Each requested signal
 found in the list is then read from its own resource (one more request per signal) to get
 its value, `lstate` and `phstate`. A simulated signal (`lstate` simulated) or one whose
 physical state is invalid (`phstate` invalid) is `bad_quality` with no value: a simulated
@@ -294,8 +299,8 @@ not a JSON object, over the depth or item cap, DTD or entity refused). A reply t
 but does not hold exactly one expected item or field fails only that address ("malformed
 reply"); later addresses are still read. A body over 1 MiB or past the deadline gives its
 own reason ("reply too large" or "timeout").
-Session cookies (`-http-session-`, `http-session`, `ABBCX`) and every Cookie and Set-Cookie
-value are masked in log records.
+Session cookie values (`-http-session-`, `http-session`, `ABBCX`) and values that follow a
+Cookie or Set-Cookie header name on the same or the next line are masked in log records.
 
 ## Credentials and network security
 

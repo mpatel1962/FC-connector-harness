@@ -99,7 +99,7 @@ def check_host(value: object) -> str:
 
 
 def host_key(host: str) -> str:
-    """The canonical form of a host for locks and poll floors: one device, one key."""
+    """The canonical form of a host for locks and poll floors: one target, one key."""
     ip = _parse_ip(host)
     if ip is not None:
         return ip.compressed

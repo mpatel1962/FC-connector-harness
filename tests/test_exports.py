@@ -53,7 +53,15 @@ class ExportTest(unittest.TestCase):
                          ("ok", "missing", "stale", "failed_read", "bad_quality", "unsupported"))
         self.assertEqual(connector_harness.FORCE_STATES, ("unknown", "not_exposed"))
         self.assertEqual(connector_harness.VALUE_TYPES, ("bool", "int", "float", "str", "bytes", "null"))
-        self.assertEqual(connector_harness.__version__, "0.1.2")
+        self.assertEqual(connector_harness.__version__, "0.1.3")
+
+    def test_ce130_f3_f8_docstrings_name_a_budget_and_a_target(self):
+        from connector_harness import _settings
+
+        self.assertTrue(opcua.call_budget.__doc__.startswith("Total time budget for one call:"))
+        self.assertNotIn("hard", opcua.call_budget.__doc__.lower())
+        self.assertIn("one target, one key", _settings.host_key.__doc__)
+        self.assertNotIn("one device", _settings.host_key.__doc__)
 
     def test_record_fields_frozen(self):
         self.assertEqual(tuple(f.name for f in dataclasses.fields(ReadingRecord)), EXPECTED_FIELDS)

@@ -266,18 +266,18 @@ class _RwsBase:
                 self.assertEqual(accept, "application/hal+json;v=2.0")
             else:
                 self.assertNotIn("hal+json", accept)
-        logouts = [r for r in self.ctrl.requests if r.url.path == "/logout"]
-        self.assertLessEqual(len(logouts), 1)
-        if logouts:
-            self.assertIs(self.ctrl.requests[-1], logouts[-1])
-        # Pacing at the wire: at least 50 ms between requests within one call, the retry after
-        # a Digest challenge and /logout included. Tests that start calls from threads set
-        # call_starts to None.
+        # Sequential calls: at most one logout per call, always last. Pacing includes
+        # the gap across calls, Digest retries and logout.
         if self.call_starts is None:
             return
+        boundaries = sorted(self.call_starts | {0, len(self.ctrl.requests)})
+        for start, end in zip(boundaries, boundaries[1:]):
+            requests = self.ctrl.requests[start:end]
+            logouts = [r for r in requests if r.url.path == "/logout"]
+            self.assertLessEqual(len(logouts), 1)
+            if logouts:
+                self.assertIs(requests[-1], logouts[-1])
         for index in range(1, len(self.ctrl.times)):
-            if index in self.call_starts:
-                continue
             self.assertGreaterEqual(self.ctrl.times[index] - self.ctrl.times[index - 1], 0.045)
 
     def read(self, addresses, **kw):
@@ -287,6 +287,165 @@ class _RwsBase:
         return rws.read(settings, addresses)
 
     # -- grammar and values
+
+    def raw_doc(self, item_type, pairs, href=None):
+        """Render duplicate fields without a dict discarding them."""
+        if self.VERSION == "1.0":
+            fields = ''.join(f'<span class={quoteattr(k)}>{escape(v)}</span>' for k, v in pairs)
+            link = f'<a rel="self" href={quoteattr(href)}/>' if href else ''
+            return f'<html><body><ul><li class="{item_type}">{fields}{link}</li></ul></body></html>'.encode()
+        fields = [("_type", item_type), *pairs]
+        if href:
+            fields.append(("_links", {"self": {"href": href}}))
+        raw = ','.join(json.dumps(k) + ':' + json.dumps(v) for k, v in fields)
+        return ('{"state":[{' + raw + '}]}').encode()
+
+    def test_ce130_r2_scalar_repeats_fail_only_their_address(self):
+        cases = [
+            (rws.PATH_SPEEDRATIO, "pnl-speedratio", "speedratio", "10", "90", "panel:speedratio"),
+            (rws.PATH_EXECUTION, "rap-execution", rws.CYCLE_FIELD[self.VERSION], "forever", "once", "rapid:cycle"),
+        ]
+        for path, item_type, field, first, other, address in cases:
+            for second in (first, other):
+                with self.subTest(field=field, second=second):
+                    pairs = [(field, first), (field, second), ("ctrlexecstate", "running")]
+                    self.ctrl.overrides[path] = (200, self.raw_doc(item_type, pairs))
+                    records = self.read([address, "rapid:execstate"])
+                    self.assertEqual((records[0].state, records[0].value, records[0].error),
+                                     ("failed_read", None, "malformed reply"))
+                    self.assertEqual((records[1].state, records[1].value), ("ok", "running"))
+
+    def test_ce130_r2_signal_resource_repeats(self):
+        fields = dict(name="diReady", type="DI", lvalue="1", lstate="not simulated", phstate="valid")
+        path = rws.PATH_SIGNALS + "/Local/Unit1/diReady"
+        for field, value in fields.items():
+            for second in (value, "different"):
+                with self.subTest(field=field, second=second):
+                    pairs = [*fields.items(), (field, second)]
+                    self.ctrl.overrides[path] = (200, self.raw_doc("ios-signal", pairs))
+                    records = self.read(["signal:diReady", "signal:doLamp"])
+                    self.assertEqual((records[0].state, records[0].error), ("failed_read", "malformed reply"))
+                    self.assertIsNone(records[0].value)
+                    self.assertEqual(records[1].state, "ok")
+
+    def test_ce130_r2_list_repeats_have_local_scope(self):
+        path = rws.PATH_SIGNALS + "/Local/Unit1/diReady"
+        for field in ("name", "type", "lvalue"):
+            with self.subTest(field=field):
+                pairs = [("name", "diReady"), ("type", "DI"), (field, "other"), (field, "third")]
+                self.ctrl.overrides[rws.PATH_SIGNALS] = (200, self.raw_doc("ios-signal-li", pairs, path))
+                records = self.read(["signal:diReady", "signal:other", "signal:third", "signal:absent"])
+                expected = [("failed_read", "malformed reply")] * 4 if field == "name" else [
+                    ("failed_read", "malformed reply") if field == "type" else ("ok", None),
+                    ("missing", "signal name not found"), ("missing", "signal name not found"),
+                    ("missing", "signal name not found"),
+                ]
+                self.assertEqual([(r.state, r.error) for r in records], expected)
+
+    def test_ce130_r3_signal_fields_are_resource_only(self):
+        fields = dict(name="diReady", type="DI", lvalue="1", lstate="not simulated", phstate="valid")
+        cases = [
+            ({"lvalue": _ABSENT}, ("failed_read", None, "malformed reply", None)),
+            ({"lstate": _ABSENT}, ("failed_read", None, "signal state not reported", None)),
+            ({"phstate": _ABSENT}, ("ok", True, None, "phstate=absent")),
+            ({"type": _ABSENT}, ("ok", True, None, None)),
+            ({"type": "DO"}, ("failed_read", None, "malformed reply", None)),
+            ({"lstate": "simulated", "lvalue": _ABSENT}, ("failed_read", None, "malformed reply", None)),
+            ({"lstate": "simulated", "phstate": _ABSENT},
+             ("bad_quality", None, "signal is simulated", "lstate=simulated")),
+        ]
+        for changes, expected in cases:
+            for nulls in ((False, True) if self.VERSION == "2.0" else (False,)):
+                with self.subTest(changes=changes, nulls=nulls):
+                    item = dict(fields)
+                    item.update(changes)
+                    pairs = [(k, None if v is _ABSENT else v) for k, v in item.items()
+                             if v is not _ABSENT or nulls]
+                    self.ctrl.overrides[rws.PATH_SIGNALS + "/Local/Unit1/diReady"] = (
+                        200, self.raw_doc("ios-signal", pairs))
+                    record = self.read(["signal:diReady"])[0]
+                    self.assertEqual((record.state, record.value, record.error, record.quality_raw), expected)
+
+    def test_ce130_r4_spacing_survives_logout_and_next_call(self):
+        kw = dict(username="operator", password="synthetic-session")
+        self.read(["panel:opmode", "panel:ctrlstate", "panel:speedratio"], **kw)
+        boundary = len(self.ctrl.times)
+        self.read(["panel:opmode"], **kw)
+        self.assertEqual(self.ctrl.targets()[boundary - 1], "/logout")
+        self.assertGreaterEqual(self.ctrl.times[boundary] - self.ctrl.times[boundary - 1], 0.045)
+
+    def test_ce130_r2_nested_and_out_of_scope_fields_do_not_repeat(self):
+        if self.VERSION == "1.0":
+            body = (b'<li class="pnl-speedratio"><span class="speedratio">10</span>'
+                    b'<div><span class="speedratio">90</span></div>'
+                    b'<span class="unused">one</span><span class="unused">two</span></li>')
+        else:
+            body = (b'{"state":[{"_type":"pnl-speedratio","speedratio":"10",'
+                    b'"nested":{"speedratio":"90","speedratio":"80"},"unused":1,"unused":2}]}')
+        self.ctrl.overrides[rws.PATH_SPEEDRATIO] = (200, body)
+        record = self.read(["panel:speedratio"])[0]
+        self.assertEqual((record.state, record.value), ("ok", 10))
+
+    def test_ce130_r2_bad_list_name_keeps_other_rows_and_cap_reason(self):
+        bad = self.raw_doc("ios-signal-li", [("name", "first"), ("name", "second"), ("type", "DI")],
+                           rws.PATH_SIGNALS + "/Local/Unit1/first")
+        good = self.ctrl._doc(self.cfg().base_url, [self.ctrl._list_item(self.ctrl.signals[0])])
+        if self.VERSION == "1.0":
+            bad_item = bad[bad.index(b'<li '):bad.index(b'</li>') + 5]
+            good = good.replace(b'<ul>', b'<ul>' + bad_item)
+            capped = good.replace(b'</body>', b'<a rel="next" href="/rw/iosystem/signals?start=1"/></body>')
+        else:
+            bad_item = bad[len(b'{"state":['):-2]
+            good = good.replace(b'"resources": [', b'"resources": [' + bad_item + b',')
+            capped = good.replace(b'"_links": {', b'"_links": {"next":{"href":"/rw/iosystem/signals?start=1"},', 1)
+        for cap, body in ((False, good), (True, capped)):
+            with self.subTest(cap=cap):
+                self.ctrl.overrides[rws.PATH_SIGNALS] = (200, body)
+                records = self.read(["signal:first", "signal:second", "signal:absent", "signal:diReady"])
+                self.assertEqual([r.error for r in records[:3]], ["malformed reply", "malformed reply",
+                                 "signal list truncated" if cap else "malformed reply"])
+                # Repeated identical pages make the clean name ambiguous at the cap.
+                self.assertEqual(records[3].state, "failed_read" if cap else "ok")
+
+    def test_ce130_r3_presence_and_type_precedence(self):
+        path = rws.PATH_SIGNALS + "/Local/Unit1/diReady"
+        for resource_type, list_type, expected in (
+            ("XX", "DI", "malformed reply"), ("XX", "XX", "signal type is not supported"),
+            ("DI", "DI", "malformed reply"),
+        ):
+            with self.subTest(resource_type=resource_type, list_type=list_type):
+                self.ctrl.signals[0]["type"] = list_type
+                self.ctrl.overrides[path] = (200, self.raw_doc("ios-signal", [("name", "diReady"),
+                                            ("type", resource_type), ("lstate", "simulated")]))
+                record = self.read(["signal:diReady"])[0]
+                self.assertEqual(record.error, expected)
+
+    def test_ce130_r4_different_targets_have_independent_pacing(self):
+        # A deterministic clock checks the exact minimum without scheduler tolerance.
+        from connector_harness import _target
+
+        now = [100.0]
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+
+        def handler(request):
+            return self.ctrl._route(request)
+
+        with mock.patch.object(time, "monotonic", side_effect=lambda: now[0]), \
+                mock.patch.object(time, "sleep", side_effect=sleep), \
+                mock.patch.object(_target, "_last_start", {}), \
+                mock.patch.object(rws, "_PACERS", {}), \
+                mock.patch.object(httpx, "HTTPTransport", side_effect=lambda **kw: httpx.MockTransport(handler)):
+            rws.read(self.cfg(), ["panel:opmode", "panel:ctrlstate", "panel:speedratio"])
+            before = list(sleeps)
+            rws.read(self.cfg(host="192.0.2.10"), ["panel:opmode"])
+            self.assertEqual(sleeps, before)
+            rws.read(self.cfg(), ["panel:opmode"])
+            self.assertAlmostEqual(now[0], 100.15)
+            self.assertAlmostEqual(sleeps[-1], 0.05)
 
     def test_grammar(self):
         accepted = ["signal:diReady", "signal:A_1", "signal:" + "x" * 64, "panel:ctrlstate", "panel:opmode",
@@ -1035,15 +1194,32 @@ class Rws10Test(_RwsBase, unittest.TestCase):
             # A span that is not a direct child of the li is not read.
             ('<li class="pnl-opmode" title="o"><div><span class="opmode">MANR</span></div></li>',
              ("failed_read", None)),
-            # A nested span after the direct one does not replace it.
+            # A direct value span with a child element is malformed.
             ('<li class="pnl-opmode" title="o"><span class="opmode">AUTO<span class="opmode">MANR</span></span></li>',
-             ("ok", "AUTO")),
+             ("failed_read", None)),
         ]
         for inner, expected in cases:
             with self.subTest(inner=inner[:60]):
                 self.ctrl.overrides[rws.PATH_OPMODE] = (200, self.page(inner))
                 record = self.read(["panel:opmode"])[0]
                 self.assertEqual((record.state, record.value), expected)
+
+    def test_ce130_r2_child_elements_in_resource_fields_are_malformed(self):
+        cases = [(rws.PATH_SPEEDRATIO, 'pnl-speedratio', 'speedratio', 'panel:speedratio'),
+                 (rws.PATH_EXECUTION, 'rap-execution', 'cycle', 'rapid:cycle')]
+        for path, item_type, field, address in cases:
+            self.ctrl.overrides[path] = (200, self.page(
+                f'<li class="{item_type}"><span class="{field}">1<b>00</b></span></li>'))
+            record = self.read([address])[0]
+            self.assertEqual((record.state, record.value, record.error), ("failed_read", None, "malformed reply"))
+        path = rws.PATH_SIGNALS + "/Local/Unit1/diReady"
+        original = self.ctrl._doc(self.cfg().base_url, [self.ctrl._resource(self.ctrl.signals[0])])
+        for field in ("name", "type", "lvalue", "lstate", "phstate"):
+            with self.subTest(field=field):
+                body = original.replace(f'<span class="{field}">'.encode(), f'<span class="{field}"><b/>'.encode())
+                self.ctrl.overrides[path] = (200, body)
+                record = self.read(["signal:diReady"])[0]
+                self.assertEqual((record.state, record.error), ("failed_read", "malformed reply"))
 
     def test_depth_cap(self):
         item = '<li class="pnl-opmode" title="o"><span class="opmode">AUTO</span></li>'
@@ -1136,6 +1312,15 @@ class Rws10Test(_RwsBase, unittest.TestCase):
 class Rws20Test(_RwsBase, unittest.TestCase):
     VERSION = "2.0"
 
+    def test_ce130_r3_different_json_types_are_a_mismatch(self):
+        self.ctrl.signals[0]["type"] = False
+        resource = self.ctrl._resource(self.ctrl.signals[0])
+        resource["type"] = 0
+        self.ctrl.overrides[rws.PATH_SIGNALS + "/Local/Unit1/diReady"] = (
+            200, self.ctrl._doc(self.cfg().base_url, [resource]))
+        record = self.read(["signal:diReady"])[0]
+        self.assertEqual((record.state, record.error), ("failed_read", "malformed reply"))
+
     def test_hal_json_only(self):
         xml = (
             '<html xmlns="http://www.w3.org/1999/xhtml"><body><div class="state"><ul>'
@@ -1217,6 +1402,57 @@ class Rws20Test(_RwsBase, unittest.TestCase):
 
     def test_device_name_field(self):
         self.assertIn("devicenm", self.ctrl._resource(self.ctrl.signals[0]))
+
+
+@unittest.skipUnless(HAVE_LIBS, "rws extra not installed")
+class RwsMixedVersionPacingTest(unittest.TestCase):
+    """One target read with RWS 1.0 and then with RWS 2.0: the request spacing is per target."""
+
+    def test_ce130_f7_rws_1_0_then_2_0_on_one_target_stay_50_ms_apart(self):
+        from connector_harness import _target
+
+        controllers = {"1.0": FakeController("1.0"), "2.0": FakeController("2.0")}
+        now = [100.0]  # a deterministic clock checks the exact minimum without scheduler tolerance
+        sleeps = []
+        seen = []  # (version, path, clock) of every request
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+
+        def transport_for(version):
+            def handler(request):
+                seen.append((version, request.url.path, now[0]))
+                return controllers[version].handler(request)
+            return httpx.MockTransport(handler)
+
+        def settings(version):
+            return RwsSettings(host=HOST, rws_version=version, use_https=True, username="operator",
+                               password="pw-synthetic-7", poll_interval=0.1, allow_fast_poll=True)
+
+        self.assertEqual(settings("1.0").target_key, settings("2.0").target_key)
+        self.assertNotEqual(settings("1.0").source_id, settings("2.0").source_id)
+        addresses = ["panel:opmode", "panel:ctrlstate", "panel:speedratio"]
+        with mock.patch.object(time, "monotonic", side_effect=lambda: now[0]), \
+                mock.patch.object(time, "sleep", side_effect=sleep), \
+                mock.patch.object(_target, "_last_start", {}), \
+                mock.patch.object(rws, "_PACERS", {}):
+            for version in ("1.0", "2.0", "1.0"):
+                with mock.patch.object(httpx, "HTTPTransport", side_effect=lambda **kw: transport_for(version)):
+                    records = rws.read(settings(version), addresses)
+                self.assertEqual([r.state for r in records], ["ok", "ok", "ok"], version)
+        self.assertEqual([version for version, _, _ in seen], ["1.0"] * 4 + ["2.0"] * 4 + ["1.0"] * 4)
+        self.assertEqual([path for _, path, _ in seen].count("/logout"), 3)
+        for index in (3, 7, 11):
+            self.assertEqual(seen[index][1], "/logout")
+        # Every request, also the first one of the next call, starts 50 ms after the one before.
+        gaps = [later[2] - earlier[2] for earlier, later in zip(seen, seen[1:])]
+        for gap in gaps:
+            self.assertAlmostEqual(gap, 0.05)
+        # The poll interval had passed when calls 2 and 3 began: only the request spacing waited.
+        self.assertEqual(len(sleeps), 11)
+        for seconds in sleeps:
+            self.assertAlmostEqual(seconds, 0.05)
 
 
 @unittest.skipUnless(HAVE_LIBS, "rws extra not installed")

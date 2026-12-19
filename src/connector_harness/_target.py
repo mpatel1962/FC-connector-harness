@@ -35,7 +35,8 @@ def target_session(key: tuple, poll_interval: float) -> Iterator[None]:
     The floor is the minimum time between the starts of two reads on the same target in
     this process. The start is stamped before any I/O, including a connect that fails, so
     quick retries cannot go below the floor. The key is canonical (see the settings
-    ``target_key``), so one device has one lock and one floor.
+    ``target_key``), so one target has one lock and one floor. A host name and an IP
+    address of one device are separate targets.
     """
     lock = _lock_for(key)
     with lock:
@@ -51,7 +52,7 @@ def target_session(key: tuple, poll_interval: float) -> Iterator[None]:
 
 
 def run_bounded(work: Callable[[], Any], budget: float, abort: Callable[[], None]) -> tuple:
-    """Run ``work()`` in a worker thread with a hard time budget.
+    """Run ``work()`` in a worker thread with a time budget.
 
     Returns ``(in_time, box)`` where ``box`` holds ``"result"`` or ``"error"`` (the
     exception object, for the caller to map; never re-raised). When the budget expires,

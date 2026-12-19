@@ -19,7 +19,7 @@ Timeouts: pycomm3 1.2.16 has one socket timeout, read when it creates its socket
 ``open()``. This connector sets it to ``connect_timeout`` before ``open()`` and then sets
 the live socket's timeout to ``read_timeout`` through pycomm3's internal socket object
 (``driver._sock.sock``); a pinned library-fact test fails if that internal changes. Each
-call also has a hard total deadline of ``connect_timeout + 2 * read_timeout``: the work
+call also has a total budget of ``connect_timeout + 2 * read_timeout``: the work
 runs in a worker thread, and when the deadline passes the socket is shut down and the
 worker is joined before the call returns.
 """

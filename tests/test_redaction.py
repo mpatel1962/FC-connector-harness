@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import time
 import types
 import unittest
 from unittest import mock
@@ -60,6 +61,185 @@ class SecretTest(unittest.TestCase):
 
 
 class RedactTest(unittest.TestCase):
+    @mock.patch("connector_harness._redact._secrets", set())
+    def test_ce130_r1_cookie_quoting_and_header_boundaries(self):
+        value = "synthetic-session"
+        for quote in ('', '"', "'", '\\"', "\\'", '\\\\"'):
+            for name in ("ABBCX", "http-session", "-http-session-"):
+                cookie = f"{name}={quote}{value}{quote}"
+                samples = [cookie, f"Cookie: {cookie}", f"Set-Cookie: sid=first; {cookie}",
+                           f"Cookie: first=one; sid={quote}{value}{quote}"]
+                for sample in samples:
+                    with self.subTest(sample=sample):
+                        self.assertNotIn(value, redact(sample))
+        samples = [
+            '(b\'Set-Cookie\', b\'sid="synthetic-session"\'), (b\'X-After\', b\'kept\')',
+            "{'Cookie': 'sid=\"synthetic-session\"', 'X-After': 'kept'}",
+            json.dumps({'Cookie': 'sid="synthetic-session"', 'X-After': 'kept'}),
+            '(b\'Cookie\', b\'sid="synthetic-session\'), (b\'X-After\', b\'kept\')',
+        ]
+        for sample in samples:
+            with self.subTest(sample=sample):
+                out = redact(sample)
+                self.assertNotIn(value, out)
+                self.assertIn("kept", out)
+        for quote in ('"', "'", '\\"'):
+            out = redact(f"ABBCX={quote}{value} tail\nkept")
+            self.assertNotIn(value, out)
+            self.assertNotIn("tail", out)
+            self.assertIn("kept", out)
+        # An embedded quote with a different escape depth does not close the value.
+        self.assertNotIn("hidden-tail", redact('ABBCX="head\\"hidden-tail"; kept'))
+
+    def test_ce130_r1_long_line_is_bounded(self):
+        samples = ['Cookie: sid="' + 'x' * 59987,
+                   'ABBCX="' + 'x' * 59993,
+                   '\\' * 59980 + 'Cookie: sid=hidden',
+                   'a' * 59996 + '://@']
+        for sample in samples:
+            start = time.monotonic()
+            out = redact(sample)
+            self.assertLess(time.monotonic() - start, 1.0)
+            self.assertNotIn('x' * 20, out)
+            self.assertNotIn('hidden', out)
+
+    def test_ce130_r1_registered_header_or_cookie_name_cannot_hide_values(self):
+        for marker, sample in (("Cookie", 'Cookie: sid="synthetic-session"'),
+                               ("ABBCX", 'ABBCX="synthetic-session"')):
+            with self.subTest(marker=marker), mock.patch("connector_harness._redact._secrets", {marker}):
+                self.assertNotIn("synthetic-session", redact(sample))
+
+    @mock.patch("connector_harness._redact._secrets", set())
+    def test_ce130_f1_separator_whitespace_and_line_ends_as_in_0_1_2(self):
+        value = "synthetic-session"
+        samples = [
+            f"Cookie:\r\n sid={value}",
+            f"Cookie\n:\n{value}",
+            f"(b'Set-Cookie',\n b'sid={value}')",
+            f"'Set-Cookie'\t:\r\n\t'sid={value}'",
+            f"ABBCX=\n{value}",
+            f"ABBCX\r\n=\r\n{value}",
+            f"ABBCX\xa0={value}",
+            f"http-session\u2003=\u2003{value}",
+            f"-http-session-\t=\x0b{value}",
+            f"Cookie\xa0: {value}",
+            f"Set-Cookie\u2028:\x0c{value}",
+        ]
+        # Only CR and LF end a line: these characters stay inside the value.
+        for inner in ("\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):
+            samples.append(f"Set-Cookie: sid=ab{inner}{value}")
+            samples.append(f"Cookie: first=one{inner}sid={value}; path=/")
+            samples.append(f"ABBCX=\"ab{inner}{value}")
+        for sample in samples:
+            with self.subTest(sample=sample):
+                self.assertNotIn(value, redact(sample))
+        # A value that starts after a line break is masked to the end of its own line.
+        for ending in ("\r\n", "\n", "\r"):
+            with self.subTest(ending=ending):
+                out = redact(f"Cookie:{ending} sid={value}{ending}X-After: kept")
+                self.assertNotIn(value, out)
+                self.assertIn("X-After: kept", out)
+                out = redact(f"(b'Set-Cookie',{ending} b'sid={value}'), (b'X-After', b'kept')")
+                self.assertNotIn(value, out)
+                self.assertIn("(b'X-After', b'kept')", out)
+
+    @mock.patch("connector_harness._redact._secrets", set())
+    def test_ce130_f1_a_cookie_mask_hides_no_later_header_token_or_url_password(self):
+        """Whitespace after the separator can cross a line break (F1). The mask that follows
+        must not remove the name or the "@" that marks another masked value, as in 0.1.2."""
+        token = "dG9rZW4tc3ludGhldGlj"
+        samples = [
+            f"Set-Cookie: ABBCX=\r\nAuthorization: Basic {token}\r\nX-After: kept",
+            f"ABBCX=\nAuthorization: Bearer {token}\nX-After: kept",
+            f"jar http-session=Authorization: Basic {token}\nX-After: kept",
+            f"https://operator:{token}-ABBCX=x@127.0.0.1/rw X-After: kept",
+            f"opc.tcp://operator:{token};http-session=@127.0.0.1:4840 X-After: kept",
+        ]
+        for sample in samples:
+            with self.subTest(sample=sample):
+                out = redact(sample)
+                self.assertNotIn(token, out)
+                self.assertIn("X-After: kept", out)
+                self.assertEqual(redact(out), out)
+        # A header or cookie name inside a masked line can have its value on the next line.
+        value = "synthetic-session"
+        for sample in (f"Cookie: first=one Set-Cookie\n: {value}", f"Cookie: first=one; 'Set-Cookie':\n'{value}'",
+                       f"ABBCX=\"first http-session=\n{value}", f"Cookie: 'first ABBCX\n= {value}"):
+            with self.subTest(sample=sample):
+                self.assertNotIn(value, redact(sample))
+
+    def test_ce130_f2_a_secret_that_overlaps_a_cookie_mask_is_masked_whole(self):
+        cases = [
+            ("abc def-long-pw", "ABBCX=abc def-long-pw tail", ("abc", "def", "long-pw"), "tail"),
+            ("abc def-long-pw", "Set-Cookie: sid=\"abc def-long-pw\"", ("abc", "def", "long-pw"), "Set-Cookie"),
+            ("Tr0ub4dor-cookie:9x", "the login used Tr0ub4dor-cookie:9x on this host",
+             ("Tr0ub4dor", "Tr0", "dor-", "9x"), "the login used"),
+            ("Tr0ub4dor-ABBCX=9x-long", "the login used Tr0ub4dor-ABBCX=9x-long on this host",
+             ("Tr0ub4dor", "9x", "long"), "on this host"),
+            ("'quoted-pw' and more", "ABBCX='quoted-pw' and more; kept", ("quoted", "and more"), "kept"),
+        ]
+        for secret, sample, parts, stays in cases:
+            with self.subTest(sample=sample), mock.patch("connector_harness._redact._secrets", {secret}):
+                out = redact(sample)
+                for part in parts:
+                    self.assertNotIn(part, out)
+                self.assertIn(stays, out)
+        # The 0.1.2 order is not restored: a registered word inside a cookie name hides no value.
+        with mock.patch("connector_harness._redact._secrets", {"session", "Cookie", "ABBCX"}):
+            for sample in ("http-session=TT-synthetic", "-http-session-=\"TT-synthetic\"",
+                           "Set-Cookie: sid=TT-synthetic", "ABBCX=TT-synthetic"):
+                with self.subTest(sample=sample):
+                    self.assertNotIn("TT-synthetic", redact(sample))
+        # A short secret next to a masked span is still a whole token, as in 0.1.2.
+        with mock.patch("connector_harness._redact._secrets", {"op", "long-password-1"}):
+            self.assertNotIn("op", redact("user oplong-password-1 end"))
+            self.assertEqual(redact("option stop op"), "option stop ***")
+
+    @mock.patch("connector_harness._redact._secrets", set())
+    def test_ce130_f4_a_second_pass_changes_nothing(self):
+        sample = "[(b'Set-Cookie', b'a=1'), (b'X-After', b'kept')]"
+        once = redact(sample)
+        self.assertEqual(once, "[(b'Set-Cookie', b'***'), (b'X-After', b'kept')]")
+        self.assertEqual(redact(once), once)
+        samples = [
+            "{'Cookie': 'sid=\"synthetic-session\"', 'X-After': 'kept'}",
+            json.dumps({"Set-Cookie": "sid=\"synthetic-session\"", "X-After": "kept"}),
+            json.dumps(json.dumps({"Cookie": "sid=synthetic-session", "X-After": "kept"})),
+            "(b'Set-Cookie', b'ABBCX=synthetic-session; path=/'), (b'X-After', b'kept')",
+            "(b\"Cookie\", b\"http-session='synthetic-session'\"), (b'X-After', b'kept')",
+            "jar ABBCX=b'synthetic-session' and -http-session-=\"synthetic-session\" kept",
+            "Cookie: sid=synthetic-session\nX-After: kept",
+            "ABBCX=\"synthetic-session unclosed\nX-After: kept",
+            "'Cookie': 'synthetic-session unclosed\nX-After: kept",
+        ]
+        for sample in samples:
+            with self.subTest(sample=sample):
+                once = redact(sample)
+                self.assertNotIn("synthetic-session", once)
+                self.assertIn("kept", once)
+                self.assertEqual(redact(once), once)
+
+    @mock.patch("connector_harness._redact._secrets", set())
+    def test_ce130_f5_bytes_prefix_after_a_cookie_name(self):
+        value = "synthetic-session"
+        for name in ("ABBCX", "http-session", "-http-session-"):
+            for quote in ("'", '"', "\\'", '\\"'):
+                for inner in (f"x; {value}", f"x, {value}", f"x {value}", value):
+                    sample = f"jar {name}=b{quote}{inner}{quote} kept"
+                    with self.subTest(sample=sample):
+                        out = redact(sample)
+                        self.assertNotIn(value, out)
+                        self.assertEqual(out, f"jar {name}=b{quote}***{quote} kept")
+        self.assertEqual(redact(f"ABBCX=b'x; {value}"), "ABBCX=b'***")  # no closing quote: the rest of the line
+
+    @mock.patch("connector_harness._redact._secrets", set())
+    def test_ce130_f7_quoted_first_cookie_does_not_end_an_unquoted_header(self):
+        value = "synthetic-session"
+        for sample in (f'Cookie: "en"; sid={value}', f"Set-Cookie: lang='en'; sid={value}",
+                       f'Cookie: b"en"; sid={value}', f'Cookie = "en", sid="{value}"'):
+            with self.subTest(sample=sample):
+                self.assertNotIn(value, redact(sample))
+
     def test_redact_forms(self):
         register_pair("operator", SENTINEL)
         token = base64.b64encode(f"operator:{SENTINEL}".encode()).decode()
